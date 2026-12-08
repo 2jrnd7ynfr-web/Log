@@ -20,8 +20,9 @@ Click an aircraft to select it: its track since you opened the page shows as a t
 curtain down to the ground. Right-drag or Ctrl-drag tilts and turns (two fingers on
 touch screens); NZ / Australia / Pacific buttons fly the camera. The hover card, list,
 search and details panel all work as in 2D. The 2D map keeps running underneath, so
-switching back returns to the same place. The weather layers (radar, wind, airports)
-are 2D-only for now.
+switching back returns to the same place. **Rain radar** works in 3D too, draped over the terrain:
+tick it in the 3D panel (or the 2D Layers panel; they're linked) and play the loop from
+either. Wind and airport weather are 2D-only for now.
 
 Needs WebGL (any recent browser). Uses the MapTiler basemap if a key is set, otherwise
 OpenStreetMap.

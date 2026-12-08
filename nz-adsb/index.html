@@ -248,6 +248,9 @@
   .p3-row input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
   .p3-row b { min-width: 16px; }
   .p3-check input { margin: 0; accent-color: var(--accent); }
+  .p3-radar { display: flex; align-items: center; gap: 6px; margin: -2px 0 6px; color: var(--muted); font-size: 11px; }
+  .p3-radar[hidden] { display: none; }
+  .p3-radar .icon-btn { height: 24px; min-width: 28px; padding: 0 6px; font-size: 10px; }
   .p3-legend > span { color: var(--muted); font-size: 11px; }
   .p3-legend .bar { height: 7px; border-radius: 4px; margin: 2px 0; }
   .p3-legend .ticks { display: flex; justify-content: space-between; color: var(--muted); font-family: var(--mono); font-size: 10px; }
@@ -900,6 +903,9 @@
   }
 
   let is3D = false;         // 3D view showing (see "3D view" below)
+  let map3 = null;          // the MapLibre map, once created
+  let map3Ready = false;
+  const radar3 = new Set(); // radar frame paths with a layer in the 3D map
   let hover3dPoint = null;  // where the pointer is over a 3D aircraft
 
   // ---------- Hover card (desktop browsers only) ----------
@@ -1776,6 +1782,7 @@
     radarSlider.value = String(radarIdx);
     const latest = radarIdx === radarFrames.length - 1;
     radarMeta.textContent = `${nzTime(frame.time)} NZ time · ${agoText(frame.time)}${latest ? " (latest)" : ""}`;
+    sync3dRadar();
   }
 
   function stopRadarLoop() {
@@ -1783,6 +1790,7 @@
     radarTimer = null;
     radarPlayBtn.textContent = "▶";
     radarPlayBtn.setAttribute("aria-label", "Play radar loop");
+    sync3dRadar();
   }
   function radarTick() {
     const atEnd = radarIdx >= radarFrames.length - 1;
@@ -1795,6 +1803,7 @@
     radarPlayBtn.textContent = "❚❚";
     radarPlayBtn.setAttribute("aria-label", "Pause radar loop");
     radarTimer = setTimeout(radarTick, 50);
+    sync3dRadar();
   }
   radarPlayBtn.onclick = () => (radarTimer ? stopRadarLoop() : startRadarLoop());
   radarSlider.addEventListener("input", () => { stopRadarLoop(); showRadarFrame(Number(radarSlider.value)); });
@@ -1829,6 +1838,7 @@
       radarLayers.clear();
       radarFrames = []; radarIdx = -1;
       map.attributionControl.removeAttribution(RADAR_ATTRIB);
+      sync3dRadar();
       return;
     }
     map.attributionControl.addAttribution(RADAR_ATTRIB);
@@ -1836,6 +1846,7 @@
     const refresh = async () => {
       try { await loadRadarFrames(); }
       catch (e) { if (radarOn) radarMeta.innerHTML = `<span class="wind-err">${esc(e.name === "TypeError" ? "Couldn't reach RainViewer" : e.message)}</span>`; }
+      sync3dRadar();
     };
     await refresh();
     clearInterval(radarRefreshTimer);
@@ -2005,8 +2016,6 @@
   const btn3d = document.getElementById("btn3d");
   const map3dEl = document.getElementById("map3d");
   const panel3d = document.getElementById("panel3d");
-  let map3 = null;
-  let map3Ready = false;
   let heightScale = 10;
   let terrainOn = true;
   try {
@@ -2127,6 +2136,44 @@
     if (!map3Ready) return;
     map3.setTerrain(terrainOn ? { source: "terrain", exaggeration: 1.5 } : null);
   }
+  // Rain radar in 3D: the same RainViewer frames as the 2D layer (same toggle, frame
+  // and play state), draped over the terrain. One layer per frame, shown by opacity,
+  // so the loop doesn't flicker; RainViewer's free tiles stop at zoom 7 and MapLibre
+  // enlarges them beyond that.
+  function sync3dRadar() {
+    const r3 = document.getElementById("r3");
+    if (r3) {
+      r3.checked = radarOn;
+      document.getElementById("r3more").hidden = !radarOn;
+      document.getElementById("r3play").textContent = radarTimer ? "❚❚" : "▶";
+      document.getElementById("r3time").textContent = radarMeta.textContent;
+    }
+    if (!map3Ready) return;
+    const frame = radarOn && radarIdx >= 0 ? radarFrames[radarIdx] : null;
+    const wanted = new Set();
+    if (frame) {
+      wanted.add(frame.path);
+      if (radarTimer && radarFrames.length > 1) wanted.add(radarFrames[(radarIdx + 1) % radarFrames.length].path);
+    }
+    // Drop frames that are gone (radar off, or aged out); keep others for a smooth loop
+    const live = new Set(radarOn ? radarFrames.map((f) => f.path) : []);
+    for (const path of [...radar3]) {
+      if (live.has(path)) continue;
+      const id = "radar" + path;
+      if (map3.getLayer(id)) map3.removeLayer(id);
+      if (map3.getSource(id)) map3.removeSource(id);
+      radar3.delete(path);
+    }
+    for (const path of wanted) {
+      if (radar3.has(path)) continue;
+      const id = "radar" + path;
+      map3.addSource(id, { type: "raster", tiles: [`${radarHost}${path}/256/{z}/{x}/{y}/2/1_1.png`], tileSize: 256, maxzoom: 7, attribution: RADAR_ATTRIB });
+      map3.addLayer({ id, type: "raster", source: id, paint: { "raster-opacity": 0, "raster-fade-duration": 0 } }, "curtain");
+      radar3.add(path);
+    }
+    for (const path of radar3) map3.setPaintProperty("radar" + path, "raster-opacity", frame && path === frame.path ? RADAR_OPACITY : 0);
+  }
+
   function apply3dTheme() {
     if (!map3Ready) return;
     const src = map3.getSource("base");
@@ -2174,6 +2221,7 @@
       map3.addLayer({ id: "planes", type: "fill-extrusion", source: "planes",
         paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": ["get", "top"], "fill-extrusion-base": ["get", "base"], "fill-extrusion-opacity": 0.95 } });
       map3Ready = true;
+      sync3dRadar();
       apply3dTerrain();
       update3d();
     });
@@ -2233,6 +2281,7 @@
       map3.jumpTo({ center: [c.lng, c.lat], zoom: Math.max(3, map.getZoom() - 0.4) });
       map3.resize();
       apply3dTheme();
+      sync3dRadar();
     }
   }
   function showBanner(msg) {
@@ -2249,6 +2298,11 @@
     <label class="p3-row">Height ×<b id="h3val">${heightScale}</b>
       <input type="range" id="h3" min="1" max="15" step="1" value="${heightScale}" aria-label="Height exaggeration"></label>
     <label class="p3-row p3-check"><input type="checkbox" id="t3" ${terrainOn ? "checked" : ""}> Terrain</label>
+    <label class="p3-row p3-check"><input type="checkbox" id="r3"> Rain radar</label>
+    <div class="p3-radar" id="r3more" hidden>
+      <button class="icon-btn" id="r3play" aria-label="Play or pause the radar loop">▶</button>
+      <span id="r3time"></span>
+    </div>
     <div class="p3-legend"><span>Altitude</span><div class="bar" style="background:${document.getElementById("legendBar").style.background}"></div>
       <div class="ticks"><span>gnd</span><span>10k</span><span>20k</span><span>30k</span><span>40k+</span></div></div>
     <div class="p3-tip">${canHover ? "Right-drag or Ctrl-drag to tilt and turn" : "Two fingers to tilt and turn"}</div>`;
@@ -2265,6 +2319,9 @@
     try { localStorage.setItem("nzskies-3d-height", String(heightScale)); } catch {}
     update3d();
   });
+  document.getElementById("r3").addEventListener("change", (e) => setRadar(e.target.checked));
+  document.getElementById("r3play").addEventListener("click", () => radarPlayBtn.onclick());
+  sync3dRadar();
   document.getElementById("t3").addEventListener("change", (e) => {
     terrainOn = e.target.checked;
     try { localStorage.setItem("nzskies-3d-terrain", terrainOn ? "1" : "0"); } catch {}
