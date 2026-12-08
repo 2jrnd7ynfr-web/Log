@@ -10,6 +10,22 @@ and a link to it on globe.adsb.fi. Emergency squawks (7500/7600/7700) are flagge
 sorted to the top. Positions are dead-reckoned between updates so movement looks smooth.
 Works on phones, and has light and dark themes.
 
+## 3D view
+
+The **3D** button switches to a tilted 3D map (MapLibre GL, loaded only when first used).
+Aircraft float at their altitude as small solid plane shapes with a faint stalk to the
+ground, heights exaggerated (×10 by default, adjustable ×1–×15) so they read at country
+scale, over real terrain from the free [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/).
+Click an aircraft to select it: its track since you opened the page shows as a translucent
+curtain down to the ground. Right-drag or Ctrl-drag tilts and turns (two fingers on
+touch screens); NZ / Australia / Pacific buttons fly the camera. The hover card, list,
+search and details panel all work as in 2D. The 2D map keeps running underneath, so
+switching back returns to the same place. The weather layers (radar, wind, airports)
+are 2D-only for now.
+
+Needs WebGL (any recent browser). Uses the MapTiler basemap if a key is set, otherwise
+OpenStreetMap.
+
 ## Basemap (MapTiler)
 
 With a MapTiler key the map uses MapTiler's muted **Dataviz** styles (light, and a

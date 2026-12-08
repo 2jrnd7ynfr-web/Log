@@ -67,6 +67,7 @@
     font-size: 14px;
     display: grid;
     grid-template-rows: auto 1fr;
+    grid-template-columns: minmax(0, 1fr); /* let the header shrink instead of widening the page */
     height: 100dvh;
     overflow: hidden;
   }
@@ -124,7 +125,9 @@
     grid-template-columns: 1fr 340px;
     min-height: 0;
   }
-  #map { min-height: 0; background: var(--bg); }
+  /* isolate: keeps Leaflet's high z-index controls inside the 2D map, so the 3D view,
+     hover card and banner can sit above it */
+  #map { min-height: 0; background: var(--bg); position: relative; z-index: 0; isolation: isolate; }
 
   aside {
     background: var(--surface);
@@ -225,6 +228,36 @@
   }
   .banner.show { display: block; }
   .map-wrap { position: relative; min-height: 0; display: grid; }
+
+  /* 3D view sits over the (still running) 2D map */
+  #map3d { position: absolute; inset: 0; z-index: 500; background: var(--bg); }
+  #map3d[hidden], .panel3d[hidden] { display: none; }
+  #btn3d.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .panel3d {
+    position: absolute; top: 10px; right: 10px; z-index: 600; width: 210px;
+    background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+    box-shadow: var(--shadow); padding: 8px 10px; font-size: 12px;
+  }
+  .p3-title { font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
+  .p3-jump { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-bottom: 8px; }
+  .p3-jump button { flex: 1; border: none; border-right: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+    font: inherit; font-size: 11px; font-weight: 600; padding: 5px 0; cursor: pointer; }
+  .p3-jump button:last-child { border-right: none; }
+  .p3-jump button:hover { background: var(--accent-soft); color: var(--accent); }
+  .p3-row { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 6px; }
+  .p3-row input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .p3-row b { min-width: 16px; }
+  .p3-check input { margin: 0; accent-color: var(--accent); }
+  .p3-legend > span { color: var(--muted); font-size: 11px; }
+  .p3-legend .bar { height: 7px; border-radius: 4px; margin: 2px 0; }
+  .p3-legend .ticks { display: flex; justify-content: space-between; color: var(--muted); font-family: var(--mono); font-size: 10px; }
+  .p3-tip { color: var(--muted); font-size: 11px; margin-top: 6px; }
+  .maplibregl-ctrl-group { background: var(--surface) !important; }
+  .maplibregl-ctrl-group button + button { border-top-color: var(--line) !important; }
+  :root[data-theme="dark"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+  }
 
   /* Hover card (desktop): compact, plain panel in the page's own colours */
   .hover-card {
@@ -398,6 +431,14 @@
     }
     .legend .bar { width: 150px; }
     .wind-ctl { width: 184px; padding: 6px 8px; }
+    .panel3d { width: 170px; padding: 6px 8px; }
+  }
+  @media (max-width: 430px) {
+    #statusText { display: none; } /* the green/red dot says it */
+    header { gap: 8px; }
+    .stats { gap: 4px; }
+    .dot { margin-right: 2px; }
+    .p3-legend, .p3-tip { display: none; }
     .fc-chips { gap: 6px; font-size: 10px; }
     /* Map is about half the screen on phones; keep the panel inside it */
     .wind-ctl .lyr-body { max-height: calc(54dvh - 170px); overflow-y: auto; }
@@ -416,6 +457,7 @@
     <span><b id="count">0</b> aircraft</span>
     <span class="hide-sm">updated <b id="updated">—</b></span>
   </div>
+  <button class="icon-btn" id="btn3d" title="3D view" aria-pressed="false">3D</button>
   <button class="icon-btn" id="labelsBtn" title="Toggle callsign labels" aria-pressed="false">Labels</button>
   <button class="icon-btn" id="themeBtn" title="Toggle light/dark">◐</button>
 </header>
@@ -424,6 +466,8 @@
   <div class="map-wrap">
     <div id="map"></div>
     <div class="banner" id="banner"></div>
+    <div id="map3d" hidden></div>
+    <div class="panel3d" id="panel3d" hidden></div>
     <div class="hover-card" id="hoverCard" hidden role="tooltip"></div>
   </div>
   <aside id="aside">
@@ -718,7 +762,8 @@
     let wait = POLL_MS;
     try {
       // Ask for the visible area (plus a margin); the server polls only those circles
-      const b = map.getBounds().pad(0.1);
+      // a tilted 3D view also shows aircraft out toward the horizon
+      const b = map.getBounds().pad(is3D ? 0.3 : 0.1);
       const box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map((v) => v.toFixed(2)).join(",");
       const res = await fetch(`${FEED_URL}?box=${box}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`Feed server returned HTTP ${res.status}`);
@@ -838,6 +883,7 @@
       }
     }
     if (hoverHex) updateHoverCard(); // live altitude/speed while pointing at it
+    if (is3D) update3d();
     const view = map.getBounds();
     let inView = 0;
     let hiddenInView = 0;
@@ -852,6 +898,9 @@
       ? new Date(lastOk).toLocaleTimeString("en-NZ", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
       : "—";
   }
+
+  let is3D = false;         // 3D view showing (see "3D view" below)
+  let hover3dPoint = null;  // where the pointer is over a 3D aircraft
 
   // ---------- Hover card (desktop browsers only) ----------
   // Pointing at an aircraft shows a large, easy-to-read card: flight number, airline,
@@ -967,9 +1016,10 @@
   function positionHoverCard() {
     const ac = hoverHex && aircraft.get(hoverHex);
     if (!ac || hoverCard.hidden) return;
-    const p = map.latLngToContainerPoint(projected(ac, nowS()));
+    if (is3D && !hover3dPoint) return;
+    const p = is3D ? hover3dPoint : map.latLngToContainerPoint(projected(ac, nowS()));
     const w = hoverCard.offsetWidth, h = hoverCard.offsetHeight;
-    const size = map.getSize();
+    const size = is3D ? { x: map3dEl.clientWidth, y: map3dEl.clientHeight } : map.getSize();
     let x = Math.min(Math.max(p.x - w / 2, 8), size.x - w - 8);
     let y = p.y - h - 22; // above the aircraft…
     if (y < 8) y = p.y + 22; // …or below it near the top edge
@@ -1102,7 +1152,11 @@
     renderList();
     render();
     const ac = hex && aircraft.get(hex);
-    if (ac && pan) map.panTo(projected(ac, nowS()));
+    if (ac && pan) {
+      const [la, lo] = projected(ac, nowS());
+      if (is3D && map3) map3.flyTo({ center: [lo, la], duration: 900 }); else map.panTo([la, lo]);
+    }
+    if (is3D) update3d();
     if (hex) document.getElementById("aside").classList.remove("collapsed");
     updateSheetToggle();
   }
@@ -1125,6 +1179,7 @@
 
   function applyTheme() {
     tiles.setUrl(basemapUrl()); // MapTiler has separate light and dark styles
+    apply3dTheme();
     for (const ac of aircraft.values()) ac.iconKey = ""; // force icon recolour
     paintLegend();
     redrawWind();
@@ -1937,6 +1992,284 @@
     if (!windField || windField.time !== before || windData !== dataBefore) redrawWind();
     updateWindMeta();
   }, 10 * 60 * 1000);
+
+  // ---------- 3D view (MapLibre GL, loaded on first use) ----------
+  // Aircraft are drawn as small solid plane shapes floating at their altitude (heights
+  // exaggerated so they read at country scale), with a faint stalk down to the ground,
+  // over real terrain from the free AWS Terrain Tiles. The selected aircraft's track is
+  // a translucent curtain from the ground up to its flight path. The 2D Leaflet map
+  // stays underneath, kept in sync, so polling, the list and search work unchanged.
+  const MAPLIBRE = "https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.24.0/";
+  const TERRAIN_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+  const FT = 0.3048;
+  const btn3d = document.getElementById("btn3d");
+  const map3dEl = document.getElementById("map3d");
+  const panel3d = document.getElementById("panel3d");
+  let map3 = null;
+  let map3Ready = false;
+  let heightScale = 10;
+  let terrainOn = true;
+  try {
+    heightScale = Number(localStorage.getItem("nzskies-3d-height")) || 10;
+    terrainOn = localStorage.getItem("nzskies-3d-terrain") !== "0";
+  } catch {}
+
+  function loadMapLibre() {
+    if (window.maplibregl) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const css = document.createElement("link");
+      css.rel = "stylesheet"; css.href = MAPLIBRE + "maplibre-gl.min.css";
+      document.head.appendChild(css);
+      const js = document.createElement("script");
+      js.src = MAPLIBRE + "maplibre-gl.min.js";
+      js.onload = resolve;
+      js.onerror = () => reject(new Error("Couldn't load the 3D map library"));
+      document.head.appendChild(js);
+    });
+  }
+  const webglOK = () => {
+    try { const c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); }
+    catch { return false; }
+  };
+
+  function baseSource() {
+    if (maptilerKey) {
+      const style = isDark() ? MT_STYLES.dark : MT_STYLES.light;
+      return {
+        type: "raster", tileSize: 512, maxzoom: 20,
+        tiles: [`https://api.maptiler.com/maps/${style}/{z}/{x}/{y}.png?key=${encodeURIComponent(maptilerKey)}`],
+        attribution: MT_ATTRIB,
+      };
+    }
+    return { type: "raster", tileSize: 256, maxzoom: 19, tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], attribution: OSM_ATTRIB };
+  }
+  // OpenStreetMap has no dark style; dim and desaturate it in dark mode instead
+  function basePaint() {
+    if (maptilerKey) return { "raster-saturation": 0, "raster-brightness-max": 1, "raster-brightness-min": 0 };
+    return isDark()
+      ? { "raster-saturation": -0.7, "raster-brightness-max": 0.32, "raster-brightness-min": 0.02 }
+      : { "raster-saturation": -0.55, "raster-brightness-max": 1, "raster-brightness-min": 0.08 };
+  }
+  function skySpec() {
+    return isDark()
+      ? { "sky-color": "#0B1220", "horizon-color": "#1D2A3A", "fog-color": "#0D1217", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.75 }
+      : { "sky-color": "#A9CBEA", "horizon-color": "#E6EEF6", "fog-color": "#EEF1F4", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.75 };
+  }
+
+  // Plane outline pointing north, in units of the icon size (from the 2D jet glyph)
+  const PLANE_SHAPE = [[0, 1], [0.13, 0.75], [0.13, 0.25], [0.92, -0.25], [0.92, -0.42], [0.13, -0.21],
+    [0.1, -0.71], [0.33, -0.88], [0.33, -1], [0, -0.92], [-0.33, -1], [-0.33, -0.88], [-0.1, -0.71],
+    [-0.13, -0.21], [-0.92, -0.42], [-0.92, -0.25], [-0.13, 0.25], [-0.13, 0.75], [0, 1]];
+  const SQUARE = [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]];
+
+  // Offset a lat/lon by metres east/north
+  const offset = (lat, lon, east, north) => [lon + east / (111320 * Math.cos(lat * Math.PI / 180)), lat + north / 111320];
+  function shapeAt(lat, lon, shape, sizeM, trackDeg) {
+    const t = (trackDeg || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+    return [shape.map(([x, y]) => offset(lat, lon, (x * c + y * s) * sizeM, (-x * s + y * c) * sizeM))];
+  }
+  // Ground metres per screen pixel at the current zoom, so planes stay a readable size
+  const metresPerPx = (lat) => 40075016.686 * Math.cos(lat * Math.PI / 180) / (512 * 2 ** map3.getZoom());
+  const altM = (ac) => (typeof ac.alt === "number" ? Math.max(0, ac.alt) * FT : 0);
+
+  function build3dData() {
+    const t = nowS();
+    const planes = [], stalks = [], curtain = [];
+    const bounds = map3.getBounds();
+    const pad = 4; // degrees: include aircraft just off-screen toward the horizon
+    for (const ac of aircraft.values()) {
+      if (!isShown(ac)) continue;
+      const [lat, lon] = projected(ac, t);
+      if (lat < bounds.getSouth() - pad || lat > bounds.getNorth() + pad || lon < bounds.getWest() - pad || lon > bounds.getEast() + pad) continue;
+      const sel = ac.hex === selected;
+      const size = metresPerPx(lat) * (sel ? 15 : 11);
+      const base = altM(ac) * heightScale;
+      const thick = Math.max(size * 0.25, 60);
+      const color = sel ? (isDark() ? "#FFFFFF" : "#0F6FB8") : colorFor(ac);
+      if (ac.nonAircraft) {
+        planes.push({ type: "Feature", properties: { hex: ac.hex, color, base: 0, top: thick },
+          geometry: { type: "Polygon", coordinates: shapeAt(lat, lon, SQUARE, size * 0.4, 0) } });
+        continue;
+      }
+      planes.push({ type: "Feature", properties: { hex: ac.hex, color, base, top: base + thick },
+        geometry: { type: "Polygon", coordinates: shapeAt(lat, lon, PLANE_SHAPE, size, ac.track) } });
+      if (base > 0) stalks.push({ type: "Feature", properties: { color, top: base },
+        geometry: { type: "Polygon", coordinates: shapeAt(lat, lon, SQUARE, size * 0.05, 0) } });
+    }
+    // Curtain under the selected aircraft's track
+    const sac = selected && aircraft.get(selected);
+    if (sac && sac.trail.length > 1) {
+      const pts = [...sac.trail, [...projected(sac, t), typeof sac.alt === "number" ? sac.alt : 0]];
+      const w = metresPerPx(pts[0][0]) * 1.2;
+      for (let i = 1; i < pts.length; i++) {
+        const [la0, lo0, a0] = pts[i - 1], [la1, lo1, a1] = pts[i];
+        const dy = (la1 - la0) * 111320, dx = (lo1 - lo0) * 111320 * Math.cos(la0 * Math.PI / 180);
+        const len = Math.hypot(dx, dy);
+        if (len < 1) continue;
+        const nx = -dy / len * w / 2, ny = dx / len * w / 2;
+        const a = Math.max(0, (a0 + a1) / 2) * FT * heightScale;
+        curtain.push({ type: "Feature", properties: { color: colorFor({ alt: (a0 + a1) / 2 }), top: a },
+          geometry: { type: "Polygon", coordinates: [[offset(la0, lo0, nx, ny), offset(la1, lo1, nx, ny), offset(la1, lo1, -nx, -ny), offset(la0, lo0, -nx, -ny), offset(la0, lo0, nx, ny)]] } });
+      }
+    }
+    return { planes, stalks, curtain };
+  }
+
+  function update3d() {
+    if (!is3D || !map3Ready) return;
+    const d = build3dData();
+    map3.getSource("planes").setData({ type: "FeatureCollection", features: d.planes });
+    map3.getSource("stalks").setData({ type: "FeatureCollection", features: d.stalks });
+    map3.getSource("curtain").setData({ type: "FeatureCollection", features: d.curtain });
+  }
+
+  function apply3dTerrain() {
+    if (!map3Ready) return;
+    map3.setTerrain(terrainOn ? { source: "terrain", exaggeration: 1.5 } : null);
+  }
+  function apply3dTheme() {
+    if (!map3Ready) return;
+    const src = map3.getSource("base");
+    const spec = baseSource();
+    if (src && src.tiles && src.tiles[0] !== spec.tiles[0]) {
+      map3.removeLayer("base"); map3.removeSource("base");
+      map3.addSource("base", spec);
+      map3.addLayer({ id: "base", type: "raster", source: "base", paint: basePaint() }, map3.getLayer("curtain") ? "curtain" : undefined);
+    } else {
+      for (const [k, v] of Object.entries(basePaint())) map3.setPaintProperty("base", k, v);
+    }
+    map3.setSky(skySpec());
+    update3d();
+  }
+
+  function create3d() {
+    const c = map.getCenter();
+    map3 = new maplibregl.Map({
+      container: map3dEl,
+      style: {
+        version: 8,
+        sources: {
+          base: baseSource(),
+          terrain: { type: "raster-dem", tiles: [TERRAIN_TILES], encoding: "terrarium", tileSize: 256, maxzoom: 15,
+            attribution: 'Terrain <a href="https://registry.opendata.aws/terrain-tiles/">AWS Terrain Tiles</a>' },
+        },
+        layers: [{ id: "base", type: "raster", source: "base", paint: basePaint() }],
+        sky: skySpec(),
+      },
+      center: [c.lng, c.lat],
+      zoom: Math.max(3, map.getZoom() - 0.4), // a little closer than 2D, so heights read
+      pitch: 60,
+      bearing: -15,
+      maxPitch: 80,
+      attributionControl: { compact: true },
+    });
+    map3.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-left");
+    map3.on("load", () => {
+      const fc = { type: "FeatureCollection", features: [] };
+      for (const id of ["planes", "stalks", "curtain"]) map3.addSource(id, { type: "geojson", data: fc });
+      map3.addLayer({ id: "curtain", type: "fill-extrusion", source: "curtain",
+        paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": ["get", "top"], "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.45 } });
+      map3.addLayer({ id: "stalks", type: "fill-extrusion", source: "stalks",
+        paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": ["get", "top"], "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.35 } });
+      map3.addLayer({ id: "planes", type: "fill-extrusion", source: "planes",
+        paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": ["get", "top"], "fill-extrusion-base": ["get", "base"], "fill-extrusion-opacity": 0.95 } });
+      map3Ready = true;
+      apply3dTerrain();
+      update3d();
+    });
+    map3.on("error", (e) => console.warn("3D map:", e && e.error && e.error.message));
+
+    // Hover card and selection, as in 2D
+    map3.on("mousemove", "planes", (e) => {
+      const f = e.features && e.features[0];
+      if (!f) return;
+      map3.getCanvas().style.cursor = "pointer";
+      hover3dPoint = e.point;
+      if (hoverHex !== f.properties.hex) showHoverCard(f.properties.hex);
+      else positionHoverCard();
+    });
+    map3.on("mouseleave", "planes", () => { map3.getCanvas().style.cursor = ""; hover3dPoint = null; hideHoverCard(); });
+    map3.on("click", (e) => {
+      const f = map3.queryRenderedFeatures(e.point, { layers: ["planes"] })[0];
+      select(f ? f.properties.hex : null);
+    });
+    map3.on("movestart", () => hideHoverCard(true));
+    // Keep the hidden 2D map on the same spot: it decides which area the server polls,
+    // and the list shows what's in its view
+    map3.on("moveend", () => {
+      const m = map3.getCenter();
+      map.setView([m.lat, m.lng], map3.getZoom() + 1, { animate: false });
+      update3d();
+    });
+  }
+
+  async function set3d(on) {
+    if (on && !webglOK()) { showBanner("3D needs WebGL, which this browser doesn't have turned on."); return; }
+    is3D = on;
+    btn3d.setAttribute("aria-pressed", String(on));
+    btn3d.classList.toggle("on", on);
+    hideHoverCard(true);
+    if (!on) {
+      map3dEl.hidden = true; panel3d.hidden = true;
+      if (map3) {
+        const m = map3.getCenter();
+        map.setView([m.lat, m.lng], map3.getZoom() + 1, { animate: false });
+      }
+      map.invalidateSize();
+      return;
+    }
+    map3dEl.hidden = false; panel3d.hidden = false;
+    try {
+      await loadMapLibre();
+    } catch (e) {
+      showBanner(e.message); is3D = false; map3dEl.hidden = true; panel3d.hidden = true;
+      btn3d.setAttribute("aria-pressed", "false"); btn3d.classList.remove("on");
+      return;
+    }
+    if (!is3D) return;
+    if (!map3) create3d();
+    else {
+      const c = map.getCenter();
+      map3.jumpTo({ center: [c.lng, c.lat], zoom: Math.max(3, map.getZoom() - 0.4) });
+      map3.resize();
+      apply3dTheme();
+    }
+  }
+  function showBanner(msg) {
+    const banner = document.getElementById("banner");
+    banner.textContent = msg; banner.classList.add("show");
+    setTimeout(() => banner.classList.remove("show"), 6000);
+  }
+  btn3d.addEventListener("click", () => set3d(!is3D));
+
+  // 3D panel: area jumps, height exaggeration, terrain
+  panel3d.innerHTML = `
+    <div class="p3-title">3D view</div>
+    <div class="p3-jump">${Object.keys(VIEWS).map((k) => `<button data-view="${k}">${k}</button>`).join("")}</div>
+    <label class="p3-row">Height ×<b id="h3val">${heightScale}</b>
+      <input type="range" id="h3" min="1" max="15" step="1" value="${heightScale}" aria-label="Height exaggeration"></label>
+    <label class="p3-row p3-check"><input type="checkbox" id="t3" ${terrainOn ? "checked" : ""}> Terrain</label>
+    <div class="p3-legend"><span>Altitude</span><div class="bar" style="background:${document.getElementById("legendBar").style.background}"></div>
+      <div class="ticks"><span>gnd</span><span>10k</span><span>20k</span><span>30k</span><span>40k+</span></div></div>
+    <div class="p3-tip">${canHover ? "Right-drag or Ctrl-drag to tilt and turn" : "Two fingers to tilt and turn"}</div>`;
+  panel3d.addEventListener("click", (e) => {
+    const k = e.target.dataset && e.target.dataset.view;
+    if (k && map3) {
+      const b = VIEWS[k];
+      map3.fitBounds([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()]], { pitch: 55, bearing: -15, padding: 40, duration: 1200 });
+    }
+  });
+  document.getElementById("h3").addEventListener("input", (e) => {
+    heightScale = Number(e.target.value);
+    document.getElementById("h3val").textContent = heightScale;
+    try { localStorage.setItem("nzskies-3d-height", String(heightScale)); } catch {}
+    update3d();
+  });
+  document.getElementById("t3").addEventListener("change", (e) => {
+    terrainOn = e.target.checked;
+    try { localStorage.setItem("nzskies-3d-terrain", terrainOn ? "1" : "0"); } catch {}
+    apply3dTerrain();
+  });
 
   // ---------- Loops ----------
   setInterval(render, 1000);
